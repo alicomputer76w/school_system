@@ -1056,7 +1056,7 @@ async function dashExtras(){
   if(!canEdit())return;
   try{
     const t=todayStr();
-    const [fd,pfp,ab,mk,pend,df,sm,set,stu]=await Promise.all([
+    const [fd,pfp,ab,mk,pend,df,sm,set,stu,fineToday,fineBal]=await Promise.all([
       sb.rpc("fee_daily",{d1:t,d2:t}),
       sb.from("paper_fund").select("amount").eq("status","Submitted").eq("paid_on",t).limit(1000),
       sb.from("attendance").select("student_id",{count:"exact",head:true}).eq("att_date",t).eq("status","A"),
@@ -1065,7 +1065,9 @@ async function dashExtras(){
       sb.from("fee_defaulters").select("balance").limit(1000),
       sb.rpc("paper_fund_summary"),
       sb.from("settings").select("last_backup,backup_days").single(),
-      sb.from("students").select("id",{count:"exact",head:true}).eq("archived",false)]);
+      sb.from("students").select("id",{count:"exact",head:true}).eq("archived",false),
+      sb.rpc("fine_report_daily",{d1:t,d2:t}),
+      sb.from("fine_balances").select("pending_count,pending_amount")]);
     if(!$("#view").textContent.includes("Class-wise students"))return; // user already moved to another screen
     const sum=(a,f)=>(a||[]).reduce((x,r)=>x+Number(f(r)||0),0),
       fee=sum(fd.data,r=>r.total),rc=sum(fd.data,r=>r.receipts),paper=sum(pfp.data,r=>r.amount),marked=new Set((mk.data||[]).map(x=>x.class_name)).size,
@@ -1081,6 +1083,9 @@ async function dashExtras(){
       ${C(ab.count??0,`Absent today · ${marked} of ${classes.length} classes marked`,"attendance",(ab.count||0)>0?"--err":"")}
       ${C(pend.count??0,"Registrations awaiting approval","list",(pend.count||0)>0?"--err":"")}
       ${C(dues.length>=1000?"1000+":dues.length,`Fee defaulters · ${rs(dueSum)} due`,"fees")}${C(pfPend,`Paper fund pending · ${rs(pfAmt)}`,"paperfund")}</div>`);
+    const fToday=sum(fineToday.data,r=>r.total),fRc=sum(fineToday.data,r=>r.receipts),fPendAmt=sum(fineBal.data,r=>r.pending_amount),fPendCnt=sum(fineBal.data,r=>r.pending_count);
+    $("#view").insertAdjacentHTML("beforeend",`<h3 style="margin:12px 0 8px">Fines · today and pending</h3><div class="grid">
+      ${C(rs(fToday),`Fines collected today (${fRc} receipts)`,"fines")}${C(rs(fPendAmt),`Fines pending · ${fPendCnt} items`,"fines",fPendAmt>0?"--err":"")}</div>`);
   }catch(e){}
 }
 
