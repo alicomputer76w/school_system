@@ -1163,6 +1163,68 @@ async function loadProfile(id){
 const monthLabel=m=>m==="0000-00"?"Opening (old dues)":new Date(m+"-01").toLocaleDateString("en-GB",{month:"long",year:"numeric"});
 const finePending=f=>(f||[]).filter(x=>x.status==="Pending").reduce((a,x)=>a+Number(x.amount),0);
 
+// ---------- Cash book (income, expenses, daily closing) ----------
+async function cashbookView(){
+  const t=todayStr(),m1=t.slice(0,8)+"01";
+  $("#view").innerHTML=`<div class="card"><h3>Cash book</h3>
+   <div class="top"><label>From <input type="date" id="cf1" value="${m1}" max="${t}"></label><label>To <input type="date" id="cf2" value="${t}" max="${t}"></label><button id="cgo">Show</button><button class="s" id="ccsv">⬇ Day-wise CSV</button></div>
+   <div id="cres"></div></div>
+   <div class="card" style="margin-top:12px"><h3>Add expense</h3>
+   <div class="form"><label>Date<input type="date" id="ed" value="${t}" max="${t}"></label><label>Category<select id="ecat"></select></label>
+   <label>Amount (Rs)<input type="number" id="ea" min="1" step="1"></label><label>Paid to<input id="ep" maxlength="80" placeholder="Shop, person or company"></label>
+   <label style="grid-column:1/-1">Description<input id="edesc" maxlength="200" placeholder="Optional"></label></div>
+   <div class="top" style="margin-top:8px"><button id="eadd">Add expense</button></div></div>
+   ${role==="admin"?`<div class="card" style="margin-top:12px"><h3>Admin settings</h3>
+   <div class="form"><label>Cash in hand on that date (Rs)<input type="number" id="oamt" value="0"></label><label>Balance is as on<input type="date" id="odate" max="${t}"></label></div>
+   <div class="top" style="margin-top:8px"><button id="osv">Set opening balance</button></div>
+   <div class="top"><input id="ncat" maxlength="40" placeholder="New expense category" style="flex:0;min-width:220px"><button class="s" id="ncatb">Add category</button></div>
+   <small style="color:var(--mut)">Opening balance = cash in hand on that date. Everything after it is counted automatically from fees, paper fund, fines and expenses.</small></div>`:""}`;
+  const {data:cats}=await sb.from("expense_categories").select("id,name,active").order("sort");
+  $("#ecat").innerHTML=(cats||[]).filter(c=>c.active).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  $("#cgo").onclick=cbRun;$("#eadd").onclick=cbAddExpense;
+  if(role==="admin"){
+    $("#osv").onclick=async()=>{const {error}=await sb.rpc("set_cash_opening",{p_amount:Number($("#oamt").value)||0,p_date:$("#odate").value});
+      error?toast(error.message,false):(toast("Opening balance saved"),cbRun())};
+    $("#ncatb").onclick=async()=>{const n=$("#ncat").value.trim();if(!n)return toast("Type a category name",false);
+      const {error}=await sb.from("expense_categories").insert({name:n});error?toast(error.message,false):(toast("Category added"),cashbookView())};
+  }
+  await cbRun();
+}
+async function cbRun(){
+  const d1=$("#cf1").value,d2=$("#cf2").value;if(!d1||!d2||d1>d2)return toast("Choose a valid date range",false);
+  const [r,op,cat,ex]=await Promise.all([sb.rpc("cashbook_range",{d1,d2}),sb.rpc("cashbook_opening",{d:d1}),sb.rpc("cashbook_expenses_by_category",{d1,d2}),
+    sb.from("expenses").select("id,expense_date,amount,paid_to,description,voided,expense_categories(name)").gte("expense_date",d1).lte("expense_date",d2).order("expense_date",{ascending:false}).limit(500)]);
+  const err=r.error||op.error||cat.error||ex.error;if(err)return toast(err.message,false);
+  const sum=k=>r.data.reduce((a,x)=>a+Number(x[k]),0);
+  const fee=sum("fee_in"),paper=sum("paper_in"),fine=sum("fine_in"),inn=fee+paper+fine,out=sum("expense_out"),opening=Number(op.data||0);
+  const closing=r.data.length?Number(r.data[r.data.length-1].closing):opening,profit=inn-out;
+  CB_ROWS=r.data;
+  $("#cres").innerHTML=`<div class="grid" style="margin-top:10px">
+    <div class="card stat"><b>${rs(opening)}</b><span>Opening cash</span></div>
+    <div class="card stat"><b>${rs(inn)}</b><span>Money in (fee ${rs(fee)} · paper ${rs(paper)} · fine ${rs(fine)})</span></div>
+    <div class="card stat"><b style="color:var(--err)">${rs(out)}</b><span>Expenses</span></div>
+    <div class="card stat"><b style="color:var(${profit>=0?"--ok":"--err"})">${rs(profit)}</b><span>Net for this period</span></div>
+    <div class="card stat"><b>${rs(closing)}</b><span>Closing cash</span></div></div>
+   <h4>Day by day</h4>${tbl(["Date","Fee","Paper fund","Fines","Expenses","Net","Cash at end"],r.data.map(x=>[x.day,rs(x.fee_in),rs(x.paper_in),rs(x.fine_in),rs(x.expense_out),rs(x.net),rs(x.closing)]))}
+   <h4>Expenses by category</h4>${tbl(["Category","Items","Total"],cat.data.map(c=>[c.category,c.items,rs(c.total)]))}
+   <h4>Expense entries</h4>${ex.data?.length?`<div class="tw"><table><tr><th>Date</th><th>Category</th><th>Paid to</th><th>Description</th><th>Amount</th><th></th></tr>
+   ${ex.data.map(x=>`<tr style="${x.voided?"opacity:.5;text-decoration:line-through":""}"><td>${esc(x.expense_date)}</td><td>${esc(x.expense_categories?.name)}</td><td>${esc(x.paid_to)}</td><td>${esc(x.description)}</td><td>${rs(x.amount)}${x.voided?" (void)":""}</td><td>${role==="admin"&&!x.voided?`<button class="d" onclick="cbVoid(${x.id})">Void</button>`:""}</td></tr>`).join("")}</table></div>`:'<div class="empty">No expenses in this period</div>'}`;
+  $("#ccsv").onclick=()=>dl(`cash-book-${d1}-to-${d2}.csv`,["Date,Fee,Paper fund,Fines,Expenses,Net,Cash at end",...CB_ROWS.map(x=>[x.day,x.fee_in,x.paper_in,x.fine_in,x.expense_out,x.net,x.closing].map(csvCell).join(","))].join("\r\n"));
+}
+let CB_ROWS=[];
+async function cbAddExpense(){
+  const amt=Number($("#ea").value);if(!(amt>0))return toast("Enter the amount",false);
+  const {error}=await sb.rpc("add_expense",{p_date:$("#ed").value,p_cat:Number($("#ecat").value),p_amount:amt,p_to:$("#ep").value,p_desc:$("#edesc").value});
+  if(error)return toast(error.message,false);
+  toast("Expense saved");$("#ea").value="";$("#ep").value="";$("#edesc").value="";cbRun();
+}
+async function cbVoid(id){if(!confirm("Void this expense? It stays on record marked void and is removed from the cash book."))return;
+  const {error}=await sb.rpc("void_expense",{p_id:id});error?toast(error.message,false):(toast("Expense voided"),cbRun())}
+
+
+
+
+
 // ---------- Audit log (admin) ----------
 async function audit(){
   const {data,error}=await sb.from("audit_log").select("at,action,detail").order("at",{ascending:false}).limit(100);
