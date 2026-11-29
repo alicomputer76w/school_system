@@ -739,6 +739,8 @@ async function buildPdf(P){
   band("Address");kv([["Residential address",s.address],["City / area",s.city]],2);
   if(s.remarks){band("Remarks");kv([["General remarks",s.remarks]],1)}
   band("Fees & paper fund");kv([["Fee charged",money(P.b.charged)],["Fee paid",money(P.b.paid)],["Balance due",money(P.b.balance)]]);
+  if((P.months||[]).length){band("Month-wise fee history");table(["Month","Charged","Paid","Due","Status"],P.months.map(m=>[monthLabel(m.month),money(m.amount),money(m.paid),money(m.due),m.status]),[46,34,34,34,34])}
+  if((P.fines||[]).length){band("Fines  (pending: "+money(finePending(P.fines))+")");table(["Date","Type","Amount","Status","Receipt"],P.fines.map(f=>[f.fine_date,(f.kind+(f.reason?" - "+String(f.reason).slice(0,28):"")),money(f.amount),f.status,f.fine_payments?.receipt_no||"-"]),[26,60,28,30,38])}
   table(["Paper fund session","Amount","Status","Date"],P.pf.map(x=>[x.session,money(x.amount),x.status,x.paid_on||"-"]),[46,36,36,40]);
   table(["Recent receipts","Date","Amount"],P.pays.map(x=>[x.receipt_no+(x.voided?" (void)":""),x.paid_on,money(x.amount)]),[70,50,40]);
   const tot=P.a.P+P.a.A+P.a.L;band("Attendance");kv([["Present",P.a.P],["Absent",P.a.A],["Leave",P.a.L],["Attendance",tot?Math.round(P.a.P/tot*100)+"%":"-"]],4);
@@ -766,6 +768,9 @@ async function profileView(id){
   const {s,b,pf,pays,a,ex,ce,hist,set,stored}=P,tot=a.P+a.A+a.L,cur=pf.find(x=>x.session===set.academic_session);
   let u="";if(s.photo_path){const r=await sb.storage.from("student-photos").createSignedUrl(s.photo_path,600);u=r.data?.signedUrl||""}
   const T=(h,rows)=>rows.length?`<div class="tw"><table><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table></div>`:'<div class="empty">None</div>';
+  const tagM=x=>x==="Paid"?"✅ Paid":x==="Partial"?"◐ Partial":"⏳ Due";
+  const monthsHtml=(P.months||[]).length?T(["Month","Charged","Paid","Due","Status"],P.months.map(m=>[monthLabel(m.month),rs(m.amount),rs(m.paid),rs(m.due),tagM(m.status)])):'<div class="empty">No monthly charges yet</div>';
+  const finesHtml=(P.fines||[]).length?T(["Date","Type","Amount","Status","Receipt"],P.fines.map(f=>[f.fine_date,f.kind+(f.reason?" – "+f.reason:""),rs(f.amount),f.status,f.fine_payments?.receipt_no||"-"])):'<div class="empty">No fines</div>';
   const kv=(l)=>`<div class="form" style="margin-top:8px">${l.map(([k,v])=>`<label>${k}<b style="color:var(--tx);font-size:14px">${esc(v)||"-"}</b></label>`).join("")}</div>`;
   $("#view").innerHTML=`<div class="card"><div class="top"><button class="s" onclick="go('list')">← Back</button><button id="pdl">⬇ Download PDF</button><button class="s" id="ppr">🖨 Print</button>${stored?'<button class="s" id="pvw">👁 View saved copy</button>':""}
    <span class="tag">${stored?"Saved copy: "+new Date(stored.generated_at).toLocaleString():"No saved copy yet"}</span></div>
@@ -777,6 +782,8 @@ async function profileView(id){
    <div class="card stat"><b>${tot?Math.round(a.P/tot*100)+"%":"-"}</b><span>Attendance (${tot} days)</span></div><div class="card stat"><b>${ce.length}</b><span>Certificates</span></div></div>
    <div class="card" style="margin-top:12px"><h3>Personal and parents</h3>${kv([["Date of birth",s.dob],["Gender",s.gender],["Admission date",s.admission_date],["Previous school",s.prev_school],["Previous class",s.prev_class],["Father's mobile",s.father_phone],["Father's CNIC",s.father_cnic],["Mother's name",s.mother_name],["Mother's contact",s.mother_phone],["Guardian",s.guardian_name],["Relationship",s.guardian_relation],["Emergency contact",s.emergency_phone],["Address",[s.address,s.city].filter(Boolean).join(", ")]])}</div>
    <div class="card" style="margin-top:12px"><h3>Recent receipts</h3>${T(["Receipt","Date","Amount"],pays.map(x=>[x.receipt_no+(x.voided?" (void)":""),x.paid_on,rs(x.amount)]))}</div>
+   <div class="card" style="margin-top:12px"><h3>Month-wise fee history</h3>${monthsHtml}</div>
+   <div class="card" style="margin-top:12px"><h3>Fines <small style="color:var(--mut);font-weight:400">· pending ${rs(finePending(P.fines))}</small></h3>${finesHtml}</div>
    <div class="card" style="margin-top:12px"><h3>Results</h3>${T(["Exam","Marks","%"],Object.entries(ex).map(([n,e])=>[n,e.got+" / "+e.max,e.max?(e.got/e.max*100).toFixed(1)+"%":"-"]))}</div>
    <div class="card" style="margin-top:12px"><h3>Certificates</h3>${T(["No.","Type","Date"],ce.map(x=>[x.cert_no,x.kind,x.issued_on]))}<h3 style="margin-top:14px">Class history</h3>${T(["From","To","Session","Date"],hist.map(x=>[x.from_class,x.to_class,x.session,String(x.at||"").slice(0,10)]))}</div>`;
   const run=async f=>{const r=await genProfile(id,{noBanner:true});if(r)f(r.blob);return r};
@@ -1127,6 +1134,29 @@ async function settings(){
   };
 }
 
+
+// ---------- Profile: month-wise fees + fines (added) ----------
+async function loadProfile(id){
+  const [{data:s,error},{data:set},{data:b},{data:pf},{data:pays},{data:att},{data:mk},{data:ce},{data:hist},{data:stored},{data:months},{data:fns}]=await Promise.all([
+    sb.rpc("student_full",{sid:id}),
+    sb.from("settings").select("school_name,academic_session").single(),
+    sb.from("fee_balances").select("charged,paid,balance").eq("student_id",id).single(),
+    sb.from("paper_fund").select("session,amount,status,paid_on").eq("student_id",id).order("session",{ascending:false}),
+    sb.from("fee_payments").select("receipt_no,amount,paid_on,voided").eq("student_id",id).order("created_at",{ascending:false}).limit(5),
+    sb.from("attendance").select("status").eq("student_id",id).limit(1000),
+    sb.from("marks").select("obtained,exams(name),subjects(max_marks)").eq("student_id",id).limit(1000),
+    sb.from("certificates").select("cert_no,kind,issued_on").eq("student_id",id).order("created_at",{ascending:false}),
+    sb.from("class_history").select("from_class,to_class,session,at").eq("student_id",id).order("at",{ascending:false}),
+    sb.from("student_pdf").select("generated_at").eq("student_id",id).maybeSingle(),
+    sb.rpc("fee_month_status",{sid:id}),
+    sb.from("fines").select("kind,amount,fine_date,reason,status,fine_payments(receipt_no)").eq("student_id",id).order("fine_date",{ascending:false}).limit(200)]);
+  if(error||!s)throw new Error("Could not load the student record");
+  const a={P:0,A:0,L:0};(att||[]).forEach(x=>{if(a[x.status]!==undefined)a[x.status]++});
+  const ex={};(mk||[]).forEach(m=>{if(m.obtained==null)return;const e=ex[m.exams?.name||"Exam"]??={got:0,max:0};e.got+=Number(m.obtained);e.max+=Number(m.subjects?.max_marks||0)});
+  return {s,set:set||{},b:b||{charged:0,paid:0,balance:0},pf:pf||[],pays:pays||[],a,ex,ce:ce||[],hist:hist||[],stored,months:months||[],fines:fns||[]};
+}
+const monthLabel=m=>m==="0000-00"?"Opening (old dues)":new Date(m+"-01").toLocaleDateString("en-GB",{month:"long",year:"numeric"});
+const finePending=f=>(f||[]).filter(x=>x.status==="Pending").reduce((a,x)=>a+Number(x.amount),0);
 
 // ---------- Audit log (admin) ----------
 async function audit(){
